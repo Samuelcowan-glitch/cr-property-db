@@ -120,7 +120,7 @@
     {# The state chips keep whatever else is set, so filters combine. #}
     {% set base = {'q': q, 'source': source, 'type': type_, 'negotiator': negotiator,
                    'property_id': property_id or '', 'from': from_date, 'to': to_date,
-                   'followup': followup, 'status': status} %}
+                   'followup': followup, 'status': status, 'unit': unit} %}
     <div class="enq-chips">
       <a class="enq-chip {{ 'is-on' if not bucket }}"
          href="{{ url_for('enquiries_list', **base) }}">Open<span class="c">{{ counts.values()|sum - counts['archived'] }}</span></a>
@@ -155,6 +155,11 @@
       <select name="negotiator">
         <option value="">Any negotiator</option>
         {% for n in all_negotiators %}<option value="{{ n }}" {{ 'selected' if negotiator == n }}>{{ n }}</option>{% endfor %}
+      </select>
+
+      <select name="unit">
+        <option value="">Any unit match</option>
+        <option value="unmatched" {{ 'selected' if unit == 'unmatched' }}>Not matched to a unit</option>
       </select>
 
       <select name="followup">
@@ -210,10 +215,17 @@
             {% endif %}
           </td>
           <td>
-            {% if e.linked_property %}
+            {% if e.linked_project %}
+            {% set ul = e.unit_listing %}
+            <a href="{{ url_for('project_detail', id=e.linked_project.id) }}#tab-listing">
+              {%- if e.linked_project.project_ref %}<strong>{{ e.linked_project.project_ref }}</strong> &middot; {% endif -%}
+              {{ (ul.unit_name if ul and ul.unit_name) or e.linked_project.name }}</a>
+            {% if e.linked_property %}<div class="enq-sub">{{ e.linked_property.address }}{% if e.linked_property.postcode %}, {{ e.linked_property.postcode }}{% endif %}</div>{% endif %}
+            {% elif e.linked_property %}
             <a href="{{ url_for('property_detail', id=e.linked_property.id) }}">{{ e.linked_property.address }}</a>
             {% if e.linked_property.postcode %}<div class="enq-sub">{{ e.linked_property.postcode }}</div>{% endif %}
-            {% else %}<span style="color:var(--grey-400)">Requirement only</span>{% endif %}
+            {% elif not e.unit_unmatched %}<span style="color:var(--grey-400)">Requirement only</span>{% endif %}
+            {% if e.unit_unmatched %}<div class="enq-sub" style="color:#8a5a12;font-weight:600">&#9888; Not matched to a unit</div>{% endif %}
           </td>
           <td>{{ e.enquiry_type or '—' }}</td>
           <td style="white-space:nowrap">{{ e.received_date.strftime('%d %b %Y') if e.received_date else '—' }}</td>

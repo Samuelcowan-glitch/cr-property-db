@@ -41,10 +41,13 @@
 {% endmacro %}
 
 {% macro org_picker(role, target_kind, target_id, legacy_text=None, label=None,
-                    suggestion=None, person=None, person_how=None) %}
+                    suggestion=None, person=None, person_how=None,
+                    allow_new=True) %}
+{# allow_new=False makes the field select-only: whoever goes in it must
+   already be on the CRM, added through Contacts first. #}
 {% set link = current_org_link(role, **{target_kind ~ '_id': target_id}) %}
 <div class="orgpick" data-role="{{ role }}" data-target-kind="{{ target_kind }}"
-     data-target-id="{{ target_id }}">
+     data-target-id="{{ target_id }}" data-allow-new="{{ '1' if allow_new else '0' }}">
 
   <div class="orgpick-current" {{ 'hidden' if not link }}>
     {% if link %}
@@ -111,12 +114,22 @@
       <input type="search" class="orgpick-q" autocomplete="off"
              placeholder="Search name, company number, contact, email or address…"
              aria-label="Search organisations">
+      {% if allow_new %}
       <button type="button" class="btn btn-outline btn-xs orgpick-add">Add new</button>
+      {% endif %}
     </div>
     <div class="orgpick-results" hidden></div>
+    {% if not allow_new %}
+    <div class="orgpick-hint">
+      Select an existing {{ role|lower }} from the CRM. Not on the system yet?
+      <a href="{{ url_for('contact_new') }}" target="_blank" rel="noopener">Add them in Contacts</a>
+      first, then search for them here.
+    </div>
+    {% endif %}
 
     {# The compact form. It posts on its own, so nothing already typed on the
        page behind it is lost. #}
+    {% if allow_new %}
     <div class="orgpick-new" hidden>
       <div class="orgpick-new-head">New organisation</div>
       <div class="orgpick-new-grid">
@@ -148,6 +161,7 @@
       </div>
       <div class="orgpick-dupes" hidden></div>
     </div>
+    {% endif %}
 
     <div class="orgpick-note" hidden></div>
   </div>

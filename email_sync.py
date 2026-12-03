@@ -129,27 +129,32 @@ def _ingest_portal_lead(db, Contact, Enquiry, EnquiryNote, parsed, subject,
     inside its request handlers.
     """
     from app import (Property, Project, Listing, ProjectApplicant,
-                     match_property_from_text)
+                     match_property_from_text, resolve_unit_reference,
+                     sole_unit_for)
 
     portal = parsed['portal']
 
-    # ── Which property is this about? ────────────────────────────────────────
+    # ── Which unit is this about? ────────────────────────────────────────────
+    # The reference in the email names the exact unit (CR-45 as sent to the
+    # portal, or an instruction's CR-L004). Only without one is the building
+    # matched from the address, and a unit chosen only where there is no
+    # choice; otherwise the enquiry is flagged for the unit to be assigned.
+    project, matched_ref = resolve_unit_reference(
+        subject or '', parsed.get('text') or body_text or '')
     listing = None
-    prop = None
-    if parsed['listing_id']:
+    if project is not None and project.project_listings:
+        listing = project.project_listings[0]
+    elif parsed['listing_id']:
         listing = Listing.query.get(parsed['listing_id'])
-    if listing and listing.property_id:
+    prop = project.property if project is not None else None
+    if not prop and listing and listing.property_id:
         prop = Property.query.get(listing.property_id)
     if not prop and parsed['property_text']:
         prop = match_property_from_text(parsed['property_text'])
     if not prop:
         prop = match_property_from_text(subject or '')
-
-    project = None
-    if listing and listing.project_id:
-        project = Project.query.get(listing.project_id)
-    if not project and prop:
-        project = Project.query.filter_by(property_id=prop.id, status='Active').first()
+    if project is None and prop is not None:
+        project = sole_unit_for(prop)
 
     is_sale = bool(listing and listing.listing_price_unit == 'sale')
     contact_type = 'Prospective Buyer' if is_sale else 'Prospective Tenant'
@@ -196,6 +201,8 @@ def _ingest_portal_lead(db, Contact, Enquiry, EnquiryNote, parsed, subject,
         organisation_id=org_id,
         property_id=prop.id if prop else None,
         project_id=project.id if project else None,
+        property_ref_received=((matched_ref or parsed['property_text']
+                                or '')[:255] or None),
         notes=parsed['message'] or None,
         received_date=received_at.date(),
         last_contact_date=received_at.date(),

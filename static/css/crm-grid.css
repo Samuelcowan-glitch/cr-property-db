@@ -1409,6 +1409,7 @@ table.rec-table td.actions { white-space: nowrap; text-align: right; }
 .orgpick-dupe-why { font-size: 10.5px; color: var(--grey-600); }
 
 .orgpick-note { margin-top: 5px; font-size: 11px; }
+.orgpick-hint { margin-top: 5px; font-size: 11px; color: var(--grey-600); }
 .orgpick-note.is-good { color: #2f7a4f; }
 .orgpick-note.is-bad  { color: var(--danger); }
 

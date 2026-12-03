@@ -1767,6 +1767,11 @@ class Enquiry(db.Model):
     # heads of terms. See ENQUIRY_STAGES.
     stage             = db.Column(db.String(40), default='Enquiry Received')
     stage_changed_on  = db.Column(db.Date)
+    # The property reference the enquiry arrived with, exactly as received —
+    # a portal's CR-45, the website's cr-lst-45, an instruction's CR-L004, or
+    # the address line the form sent. A record of what came in, never a new
+    # reference: the unit's own reference is its instruction's project_ref.
+    property_ref_received = db.Column(db.String(255))
 
     linked_property = db.relationship('Property', backref='enquiries')
     contact = db.relationship('Contact', backref='enquiries')
@@ -1791,6 +1796,37 @@ class Enquiry(db.Model):
     @property
     def traffic_emoji(self):
         return {'red': '🔴', 'amber': '🟡', 'green': '🟢', 'grey': '⚪'}.get(self.traffic_light, '⚪')
+
+    # ── The unit enquired about ─────────────────────────────────────────────
+    # A unit is an instruction: each instruction carries one listing, and its
+    # project_ref is the reference the CRM knows the unit by. So the enquiry's
+    # project IS its unit, and nothing here invents a second reference.
+
+    @property
+    def unit_listing(self):
+        """The advertised unit (listing) on the linked instruction, if any."""
+        proj = self.linked_project
+        if proj is None or not proj.project_listings:
+            return None
+        return proj.project_listings[0]
+
+    @property
+    def unit_unmatched(self):
+        """True when the enquiry is about a property but not linked to its unit.
+
+        A general requirement ("looking for an office in Fulham") is about no
+        property at all and is not flagged. Anything that arrived naming a
+        property, or that came off a portal, should sit against a unit.
+        """
+        if self.project_id:
+            return False
+        return bool(self.property_ref_received or self.property_id
+                    or (self.source or '') in PORTAL_SOURCES)
+
+
+# Where an enquiry from a property portal is filed (Enquiry.source). A portal
+# lead is always about one advertised unit.
+PORTAL_SOURCES = ('Zoopla', 'Rightmove', 'OnTheMarket')
 
 
 # The road from an enquiry landing to heads of terms being signed. Order is the
@@ -7461,6 +7497,15 @@ def api_organisation_link():
         existing.end_date = date.today()
         existing.ended_by = getattr(current_user, 'username', None)
 
+    # A buyer is chosen from people already on the CRM, so choosing them
+    # brings their details with them: the contact filed as the buyer, or the
+    # only person there. Other roles are left as they were.
+    if role == 'Buyer' and contact_id is None:
+        people = list(org.contacts or [])
+        typed = [c for c in people if (c.contact_type or '') == 'Buyer']
+        pick = typed[0] if typed else (people[0] if len(people) == 1 else None)
+        contact_id = pick.id if pick else None
+
     link = OrganisationRole(organisation_id=org.id, role=role, contact_id=contact_id,
                             start_date=date.today(),
                             created_by=getattr(current_user, 'username', None),
@@ -8972,6 +9017,9 @@ def _enquiry_haystack(e):
         bits.append(e.organisation.name)
     if e.linked_property:
         bits += [e.linked_property.address, e.linked_property.postcode]
+    if e.linked_project:
+        bits += [e.linked_project.project_ref, e.linked_project.name]
+    bits.append(e.property_ref_received)
     return ' '.join(b for b in bits if b).lower()
 
 
@@ -9146,6 +9194,7 @@ def enquiries_list():
     from_date   = _parse_date(args.get('from'))
     to_date     = _parse_date(args.get('to'))
     followup    = args.get('followup', '')
+    unit        = args.get('unit', '')
 
     # Newest first by the date it came in, falling back to when it was keyed.
     everything = Enquiry.query.all()
@@ -9176,6 +9225,8 @@ def enquiries_list():
             return False
         if followup == 'none' and e.next_follow_up:
             return False
+        if unit == 'unmatched' and not e.unit_unmatched:
+            return False
         if not skip_bucket:
             if bucket:
                 if enquiry_bucket(e) != bucket:
@@ -9196,7 +9247,7 @@ def enquiries_list():
     overview['buckets'] = counts
 
     filters_on = any([q, bucket, status, source, etype, negotiator, property_id,
-                      from_date, to_date, followup])
+                      from_date, to_date, followup, unit])
 
     return render_template(
         'crm/enquiries_list.html',
@@ -9205,6 +9256,7 @@ def enquiries_list():
         buckets=ENQUIRY_BUCKETS, counts=counts, filters_on=filters_on,
         q=q, bucket=bucket, status=status, source=source, type_=etype,
         negotiator=negotiator, property_id=property_id, followup=followup,
+        unit=unit,
         from_date=args.get('from', ''), to_date=args.get('to', ''),
         all_sources=sorted({(e.source or 'Direct') for e in everything}),
         all_types=sorted({e.enquiry_type for e in everything if e.enquiry_type}),
@@ -9555,7 +9607,8 @@ def enquiry_detail(id):
                            all_contacts=Contact.query.order_by(Contact.last_name).all(),
                            all_properties=Property.query.order_by(Property.address).all(),
                            all_organisations=Organisation.query.order_by(Organisation.name).all(),
-                           all_projects=Project.query.order_by(Project.name).all())
+                           all_projects=Project.query.order_by(Project.name).all(),
+                           unit_choices=unit_choices() if e.unit_unmatched else [])
 
 
 @app.route('/enquiries/<int:id>/edit', methods=['GET', 'POST'])
@@ -9577,6 +9630,41 @@ def enquiry_edit(id):
     return render_template('crm/enquiry_form.html', enquiry=e,
                            projects=_lettable_projects(),
                            contacts=_enquiry_contacts())
+
+
+def unit_choices():
+    """Every unit an enquiry can be assigned to: instructions with a listing.
+
+    Ordered by reference, which is how the office refers to them.
+    """
+    units = (Project.query.join(Listing, Listing.project_id == Project.id)
+             .distinct().all())
+    return sorted(units, key=lambda p: ((p.project_ref or '~'), p.name or ''))
+
+
+@app.route('/enquiries/<int:id>/assign-unit', methods=['POST'])
+@requires('edit')
+def enquiry_assign_unit(id):
+    """Link an enquiry to the unit it is about, by hand.
+
+    For the enquiries the reference could not place. The unit's instruction
+    carries its property, so the property follows the unit and the two can
+    never disagree.
+    """
+    e = Enquiry.query.get_or_404(id)
+    raw = (request.form.get('project_id') or '').strip()
+    proj = Project.query.get(int(raw)) if raw.isdigit() else None
+    if proj is None:
+        flash('Choose the unit this enquiry is about.', 'error')
+        return redirect(url_for('enquiry_detail', id=e.id))
+    e.project_id = proj.id
+    if proj.property_id:
+        e.property_id = proj.property_id
+    db.session.commit()
+    audit('edit', entity='Enquiry', entity_id=e.id,
+          detail=f'unit assigned: {proj.project_ref or proj.name}')
+    flash(f'Enquiry linked to {proj.project_ref or proj.name}.', 'success')
+    return redirect(url_for('enquiry_detail', id=e.id))
 
 
 @app.route('/enquiries/<int:id>/log-contact', methods=['POST'])
@@ -12742,30 +12830,92 @@ def match_property_from_text(ref):
     return Property.query.filter(Property.address.ilike(f'%{ref[:40]}%')).first()
 
 
-def _website_project(prop, transaction):
-    """The instruction a website enquiry is about.
+# ── Matching an enquiry to its unit ──────────────────────────────────────────
+# A unit is an instruction (one listing each), and the CRM knows it by the
+# instruction's project_ref. Enquiries reach us carrying that unit in one of
+# three forms, all pointing at the same record — no form is a new reference:
+#   CR-L004 / CR-S012   the instruction's own reference (project_ref)
+#   CR-45               the reference sent to Zoopla (AGENT_REF = CR-<listing id>)
+#   cr-lst-45           the listing id the website uses in its pages and links
+# The instruction reference always has a series letter and the portal one never
+# does, so the two cannot be mistaken for each other.
+_UNIT_REF_SITE    = re.compile(r'\bcr-lst-(\d+)\b', re.I)
+_UNIT_REF_PROJECT = re.compile(r'\bCR-?(MA|L|S|P|A)-?(\d{1,6})\b', re.I)
+_UNIT_REF_FEED    = re.compile(r'\bCR-(\d+)\b', re.I)
 
-    A property can carry more than one — the same building offered both To Let
-    and For Sale, or a past instruction alongside a live one. The listing page
-    says which the enquirer was looking at, so that one is preferred; an active
-    instruction is preferred over a closed one; and only then the first found.
-    Without this, an enquiry on a unit For Sale could be filed against the
-    letting instruction and go out as a tenant.
+
+def _unit_for_listing_id(listing_id):
+    listing = Listing.query.get(listing_id)
+    return listing.project if listing is not None else None
+
+
+def resolve_unit_reference(*texts):
+    """The instruction (unit) a property reference names, and the text matched.
+
+    Every text is searched for any of the three forms above. Returns
+    (project, matched_text), or (None, None) when nothing resolves — a
+    reference that names no unit we hold is treated as no reference at all.
+    """
+    for text in texts:
+        if not text:
+            continue
+        for m in _UNIT_REF_SITE.finditer(text):
+            proj = _unit_for_listing_id(int(m.group(1)))
+            if proj is not None:
+                return proj, m.group(0)
+        for m in _UNIT_REF_PROJECT.finditer(text):
+            ref = format_project_ref(
+                next(k for k, v in PROJECT_REF_SERIES.items()
+                     if v == m.group(1).upper()),
+                int(m.group(2)))
+            proj = Project.query.filter(
+                db.func.upper(Project.project_ref) == ref.upper()).first()
+            if proj is not None:
+                return proj, proj.project_ref
+        for m in _UNIT_REF_FEED.finditer(text):
+            proj = _unit_for_listing_id(int(m.group(1)))
+            if proj is not None:
+                return proj, m.group(0)
+    return None, None
+
+
+def sole_unit_for(prop, transaction=None):
+    """The one instruction on a property an enquiry can only be about.
+
+    Used when an enquiry names a building but no unit. If the building has a
+    single live instruction, or the enquiry's let/sale side leaves only one,
+    that is the unit. If there is still a choice it returns None, so the
+    enquiry is flagged for somebody to assign rather than filed against a
+    neighbouring unit on a guess.
     """
     if prop is None:
         return None
-    projects = Project.query.filter_by(property_id=prop.id).all()
-    if not projects:
-        return None
+    candidates = Project.query.filter_by(property_id=prop.id).all()
+    active = [p for p in candidates if (p.status or '') == 'Active']
+    if active:
+        candidates = active
     wanted = {'let': 'tenant', 'sale': 'buyer'}.get(
         (transaction or '').strip().lower())
+    if wanted:
+        side = [p for p in candidates
+                if instruction_side(p.instruction_type) == wanted]
+        if side:
+            candidates = side
+    return candidates[0] if len(candidates) == 1 else None
 
-    def rank(p):
-        return (0 if wanted and instruction_side(p.instruction_type) == wanted else 1,
-                0 if (p.status or '') == 'Active' else 1,
-                -(p.id or 0))
 
-    return sorted(projects, key=rank)[0]
+def _website_project(prop, transaction):
+    """The instruction a website enquiry naming only a building is about.
+
+    A property can carry more than one — the same unit offered both To Let and
+    For Sale, a past instruction alongside a live one, or several units in one
+    building. The side the enquirer was looking at and the live instruction
+    narrow it down; if that still leaves a choice, nothing is guessed and the
+    enquiry is flagged for the unit to be assigned. Without the narrowing, an
+    enquiry on a unit For Sale could be filed against the letting instruction;
+    without the refusal to guess, an enquiry on Unit 11 could land on Unit 30.
+    """
+    return sole_unit_for(prop, transaction)
 
 
 @app.route('/api/enquiry', methods=['POST', 'OPTIONS'])
@@ -12817,11 +12967,21 @@ def api_enquiry():
         return jsonify({'ok': False,
                         'error': 'Please tell us what you are enquiring about.'}), 400
 
-    # Which property, and which instruction on it. Done before the enquiry is
+    # The unit's reference, where the page sent one (the website's listing id,
+    # e.g. cr-lst-45), or one found in what the enquirer was sent from.
+    unit_ref     = (data.get('ref') or data.get('listing') or '').strip()
+
+    # Which unit, and so which property. Done before the enquiry is
     # classified, because what the enquiry is about decides what it is: an
-    # enquiry on a To Let unit is a tenant whatever the form said.
-    prop = match_property_from_text(property_ref) if property_ref else None
-    proj = _website_project(prop, transaction)
+    # enquiry on a To Let unit is a tenant whatever the form said. A reference
+    # names the exact unit; only without one is the building matched from the
+    # address, and then a unit is chosen only where there is no choice.
+    proj, matched_ref = resolve_unit_reference(unit_ref, property_ref)
+    if proj is not None:
+        prop = proj.property
+    else:
+        prop = match_property_from_text(property_ref) if property_ref else None
+        proj = _website_project(prop, transaction)
 
     enquiry_type, contact_type = classify_website_enquiry(
         interest=interest, transaction=transaction,
@@ -12890,6 +13050,8 @@ def api_enquiry():
         project_id=proj.id if proj else None,
         notes=message or None,
         received_date=date.today(),
+        property_ref_received=((matched_ref or unit_ref or property_ref)[:255]
+                               or None),
     )
     db.session.add(enq)
 
@@ -14647,6 +14809,53 @@ def _migrate_transaction_kind_from_evidence():
                 'Could not retype transactions from what the deal says')
 
 
+def _migrate_enquiry_units():
+    """Link enquiries already on file to the unit they are about.
+
+    For every enquiry with no unit yet, its own text is read for the unit's
+    reference (subject, notes, and the portal email itself), and failing that
+    a building with only one live instruction gives the unit. Anything that is
+    still a choice is left unlinked and shows as flagged for somebody to
+    assign. An enquiry that already has a unit is never touched.
+
+    A one-off, guarded by a marker row, so a later deploy never re-links an
+    enquiry somebody has since deliberately changed.
+    """
+    with app.app_context():
+        try:
+            marker = 'enquiry_units_linked'
+            if db.session.query(RefCounter).filter_by(
+                    name=marker).one_or_none() is not None:
+                return
+            linked = 0
+            for e in Enquiry.query.filter(Enquiry.project_id.is_(None)).all():
+                bodies = [n.body for n in EnquiryNote.query.filter_by(
+                    enquiry_id=e.id, direction='inbound').all() if n.body]
+                proj, ref = resolve_unit_reference(
+                    e.property_ref_received, e.subject, e.notes, *bodies)
+                if proj is None and e.linked_property is not None:
+                    proj = sole_unit_for(e.linked_property)
+                if not e.property_ref_received:
+                    received = ref
+                    if not received and ' — ' in (e.subject or ''):
+                        head, _, tail = e.subject.partition(' — ')
+                        if head.startswith('Viewing request') or head in PORTAL_SOURCES:
+                            received = tail
+                    e.property_ref_received = (received or '')[:255] or None
+                if proj is not None:
+                    e.project_id = proj.id
+                    if proj.property_id:
+                        e.property_id = proj.property_id
+                    linked += 1
+            db.session.add(RefCounter(name=marker, value=1))
+            db.session.commit()
+            if linked:
+                app.logger.info('Linked %s existing enquiries to their unit', linked)
+        except Exception:
+            db.session.rollback()
+            app.logger.exception('Could not link existing enquiries to their unit')
+
+
 def _migrate_inherit_transaction_parties():
     """Link the owner on every deal whose instruction already names them.
 
@@ -15077,6 +15286,7 @@ if __name__ == '__main__':
         _migrate_sole_fee_earner()
         _migrate_invoice_number_floor()
         _migrate_transaction_references()
+        _migrate_enquiry_units()
         _migrate_fold_unit_names()
         _ensure_default_user()
         if Property.query.count() == 0:

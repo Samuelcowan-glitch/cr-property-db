@@ -292,11 +292,13 @@
         <a href="{{ url_for('enquiry_new') }}" style="font-size:11px">+ Add</a>
       </div>
       <div style="max-height:260px;overflow-y:auto">
-        {# Enquiries linked to this project by EITHER its property or the project
-           itself (website enquiries may link either way) — combined + deduped. #}
+        {# This unit's enquiries: every one linked to this instruction, plus any
+           on the building that has not yet been placed against a unit (shown
+           flagged). An enquiry about another unit in the same building belongs
+           to that unit's record, not this one. #}
         {% set ns = namespace(items=[], ids=[]) %}
         {% if project.property %}
-          {% for e in project.property.enquiries %}
+          {% for e in project.property.enquiries if not e.project_id %}
             {% if e.id not in ns.ids %}{% set _ = ns.items.append(e) %}{% set _ = ns.ids.append(e.id) %}{% endif %}
           {% endfor %}
         {% endif %}
@@ -318,7 +320,8 @@
             <div style="font-size:11.5px;color:#5f6368;margin-bottom:2px">{{ e.contact.email }}</div>
             {% endif %}
             {% endif %}
-            <div style="font-size:11px;color:#0e1f44;font-weight:600;margin-top:3px">{{ e.subject }}</div>
+            <div style="font-size:11px;color:#0e1f44;font-weight:600;margin-top:3px"><a href="{{ url_for('enquiry_detail', id=e.id) }}" style="color:inherit">{{ e.subject }}</a></div>
+            {% if e.unit_unmatched %}<div style="font-size:10.5px;color:#8a5a12;font-weight:600;margin-top:2px">&#9888; On the building, not yet assigned to a unit</div>{% endif %}
             <div style="font-size:10.5px;color:#9aa0a6;margin-top:2px;display:flex;gap:8px">
               <span>{{ e.enquiry_type or 'Enquiry' }}</span>
               <span>{{ e.received_date.strftime('%d %b %Y') if e.received_date else '' }}</span>

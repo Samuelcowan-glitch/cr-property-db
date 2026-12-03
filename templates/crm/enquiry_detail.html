@@ -17,6 +17,7 @@
 <form id="email-form"   method="post" action="{{ url_for('enquiry_send_email', id=e.id) }}"></form>
 <form id="applicant-form" method="post"
       action="{{ url_for('enquiry_register_applicant', id=e.id) }}"></form>
+<form id="unit-form"    method="post" action="{{ url_for('enquiry_assign_unit', id=e.id) }}"></form>
 <form id="archive-form" method="post" action="{{ url_for('enquiry_archive', id=e.id) }}">
   <input type="hidden" name="next" value="{{ here }}">
 </form>
@@ -90,6 +91,74 @@
 
   <!-- ════ LEFT ════ -->
   <div class="rec-col">
+
+    <!-- ── Property enquired about ── -->
+    {# The unit this enquiry is about, read from its instruction and listing.
+       The reference is the instruction's own: the same one the unit carries
+       everywhere else in the CRM, so nothing here is a second number. #}
+    {% set u = e.linked_project %}
+    {% set ul = e.unit_listing %}
+    <div class="box box--grid" id="unit-box">
+      <div class="box-head"><span class="box-title">Property enquired about</span></div>
+      {% if u %}
+      <div class="frow">
+        <div class="fcell fcell--label">Property</div>
+        <div class="fcell">
+          <a href="{{ url_for('project_detail', id=u.id) }}#tab-listing"><strong>{{ u.name or (u.property.address if u.property else 'Instruction') }}</strong></a>
+        </div>
+        <div class="fcell fcell--label">Reference</div>
+        <div class="fcell"><strong>{{ u.project_ref or '—' }}</strong></div>
+      </div>
+      <div class="frow">
+        <div class="fcell fcell--label">Unit</div>
+        <div class="fcell">
+          <a href="{{ url_for('project_detail', id=u.id) }}#tab-listing">{{ (ul.unit_name if ul and ul.unit_name) or 'Whole building' }}</a>
+        </div>
+        <div class="fcell fcell--label">Availability</div>
+        <div class="fcell">{{ ul.status_label if ul else '—' }}</div>
+      </div>
+      <div class="frow">
+        <div class="fcell fcell--label">Address</div>
+        <div class="fcell">
+          {%- if u.property -%}
+            {{ u.property.address }}{% if u.property.postcode %}, {{ u.property.postcode }}{% endif %}
+          {%- else -%}&mdash;{%- endif -%}
+        </div>
+        <div class="fcell fcell--label">{{ 'Asking price' if u.is_sale else 'Asking rent' }}</div>
+        <div class="fcell">{{ ul.display_price if ul else '—' }}</div>
+      </div>
+      {% elif e.unit_unmatched %}
+      <div class="cal-warn" style="margin:10px 12px">
+        <strong>Not matched to a unit.</strong>
+        {% if e.property_ref_received %}
+          It arrived as &ldquo;{{ e.property_ref_received }}&rdquo;, which could not be matched to a single unit.
+        {% else %}
+          It arrived without a unit reference{% if e.linked_property %}, about {{ e.linked_property.address }}{% endif %}.
+        {% endif %}
+        Choose the unit it is about.
+      </div>
+      <div class="frow frow--full">
+        <div class="fcell fcell--label">Assign to unit</div>
+        <div class="fcell fcell--edit" style="display:flex;gap:8px;align-items:center">
+          <select name="project_id" form="unit-form" data-search data-placeholder="Search units by reference or address…" required>
+            <option value="">— Choose a unit —</option>
+            {% for p in unit_choices %}
+            {% set pl = p.project_listings[0] if p.project_listings else None %}
+            <option value="{{ p.id }}">
+              {%- if p.project_ref %}{{ p.project_ref }} &middot; {% endif -%}
+              {{ p.name }}{% if pl and pl.unit_name %} &middot; {{ pl.unit_name }}{% endif %}{% if p.property %} — {{ p.property.address }}{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+          <button type="submit" form="unit-form" class="btn btn-primary btn-sm">Assign</button>
+        </div>
+      </div>
+      {% else %}
+      <div class="frow frow--full">
+        <div class="fcell is-empty">Not about a specific property.</div>
+      </div>
+      {% endif %}
+    </div>
 
     <!-- ── Contact details ── -->
     {# Name, organisation, email, mobile. One email field, and no Call or

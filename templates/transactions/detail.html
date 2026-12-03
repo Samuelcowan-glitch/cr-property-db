@@ -222,9 +222,12 @@
           <div class="orgpick-label">{{ role }}</div>
           <div class="orgpick-field">
             {% set found, how = party_person(t, role) %}
+            {# On a sale the buyer must already be on the CRM: added in
+               Contacts first, then selected here. #}
             {{ op.org_picker(role, 'transaction', t.id, legacy,
                             suggestion=suggested_party(t, role),
-                            person=found, person_how=how) }}
+                            person=found, person_how=how,
+                            allow_new=not (t.is_sale and role == 'Buyer')) }}
           </div>
         </div>
         {% endfor %}
@@ -332,6 +335,9 @@
       </div>
 
       <!-- ── 8. Important dates ── -->
+      {# Lettings only. A sale's completion date is kept in Solicitors and
+         progress instead, so sales still count as completed. #}
+      {% if not t.is_sale %}
       <div class="box box--grid">
         <div class="box-head">8. Important dates</div>
         <div class="frow frow--full">
@@ -383,12 +389,13 @@
           </div>
         </div>
       </div>
+      {% endif %}
 
       <!-- ── 7. Solicitors ── -->
       {# Hidden here as well as in the browser, so a licence never shows them
          even with scripting off. #}
       <div class="box box--grid" id="solicitors-box"
-           {{ 'hidden' if t.agreement_type == 'Licence' }}>
+           {{ 'hidden' if t.agreement_type == 'Licence' and not t.is_sale }}>
         <div class="box-head">7. Solicitors and progress</div>
         {# Between terms agreed and completion a deal is a chasing job. The
            next call is what puts it on the Organiser. #}
@@ -404,6 +411,15 @@
                    value="{{ t.target_completion.isoformat() if t.target_completion else '' }}">
           </div>
         </div>
+        {% if t.is_sale %}
+        {# Moved here from Important dates, which a sale does not show. #}
+        <div class="frow frow--full">
+          <div class="fcell fcell--label">Completion</div>
+          <div class="fcell fcell--edit">
+            <input type="date" name="completion_date" form="trx-form" value="{{ d(t.completion_date) }}">
+          </div>
+        </div>
+        {% endif %}
         <div class="frow frow--full">
           <div class="fcell fcell--label">What to chase</div>
           <div class="fcell fcell--edit">
@@ -713,7 +729,7 @@
 
       <!-- ── 9. Documents ── -->
       <div class="box">
-        <div class="box-head">9. Documents</div>
+        <div class="box-head">{{ 8 if t.is_sale else 9 }}. Documents</div>
         <div class="trx-docs">
           {% for doc in documents %}
           <div class="trx-doc">
@@ -790,7 +806,7 @@
 
       <!-- ── 10. Notes and activity ── -->
       <div class="box box--grid">
-        <div class="box-head">10. Notes</div>
+        <div class="box-head">{{ 9 if t.is_sale else 10 }}. Notes</div>
         <div class="frow frow--full">
           <div class="fcell fcell--label fcell--top">Notes</div>
           <div class="fcell fcell--edit">

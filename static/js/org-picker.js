@@ -120,7 +120,9 @@
     box.innerHTML = '';
     if (!rows.length) {
       box.appendChild(el('div', 'orgpick-empty',
-        'Nothing found. Add it as a new organisation if it is not on the system.'));
+        pick.dataset.allowNew === '0'
+          ? 'Nothing found. Add them in Contacts first, then search again.'
+          : 'Nothing found. Add it as a new organisation if it is not on the system.'));
       box.hidden = false;
       return;
     }
